@@ -1,71 +1,35 @@
-import React from "react"
-import { Tabs } from "expo-router"
-import { Ionicons } from "@expo/vector-icons"
-import { COLORS } from "../../lib/ui"
+import { Ionicons } from "@expo/vector-icons";
+import { Tabs } from "expo-router";
+import React from "react";
+
+import { HapticTab } from "../../components/haptic-tab";
+import { theme } from "../../lib/theme";
 
 function icon(name: keyof typeof Ionicons.glyphMap) {
-  return ({ color, size }: { color: string; size: number }) => (
-    <Ionicons name={name} size={size} color={color} />
-  )
+  return ({ color, size }: { color: string; size: number }) => <Ionicons name={name} size={size} color={color} />;
 }
 
 export default function TabsLayout() {
   return (
     <Tabs
       screenOptions={{
-        headerShown: true,
-        headerStyle: { backgroundColor: COLORS.bg },
-        headerTitleStyle: { color: COLORS.text, fontWeight: "900" },
-        headerTintColor: COLORS.text,
-
-        tabBarStyle: { backgroundColor: COLORS.bg, borderTopColor: COLORS.border },
-        tabBarActiveTintColor: COLORS.accent,
-        tabBarInactiveTintColor: COLORS.muted,
+        headerShown: false,
+        tabBarButton: HapticTab,
+        tabBarStyle: {
+          backgroundColor: theme.bg,
+          borderTopColor: theme.line,
+          paddingTop: 4,
+        },
+        tabBarActiveTintColor: theme.emerald,
+        tabBarInactiveTintColor: theme.muted,
+        tabBarLabelStyle: { fontWeight: "700", fontSize: 11 },
       }}
     >
-      <Tabs.Screen
-        name="index"
-        options={{
-          title: "Jobs",
-          tabBarIcon: icon("briefcase-outline"),
-        }}
-      />
-      <Tabs.Screen
-        name="invoices"
-        options={{
-          title: "Invoices",
-          tabBarIcon: icon("receipt-outline"),
-        }}
-      />
-      <Tabs.Screen
-        name="mileage"
-        options={{
-          title: "Mileage",
-          tabBarIcon: icon("speedometer-outline"),
-        }}
-      />
-      <Tabs.Screen
-        name="expenses"
-        options={{
-          title: "Expenses",
-          tabBarIcon: icon("card-outline"),
-        }}
-      />
-      
-<Tabs.Screen
-  name="reports"
-  options={{
-    title: "Reports",
-    tabBarIcon: icon("bar-chart-outline"),
-  }}
-/>
-<Tabs.Screen
-        name="settings"
-        options={{
-          title: "Settings",
-          tabBarIcon: icon("settings-outline"),
-        }}
-      />
+      <Tabs.Screen name="index" options={{ title: "Home", tabBarIcon: icon("grid-outline") }} />
+      <Tabs.Screen name="jobs" options={{ title: "Jobs", tabBarIcon: icon("briefcase-outline") }} />
+      <Tabs.Screen name="invoices" options={{ title: "Due", tabBarIcon: icon("document-text-outline") }} />
+      <Tabs.Screen name="tax" options={{ title: "Tax", tabBarIcon: icon("pie-chart-outline") }} />
+      <Tabs.Screen name="advisor" options={{ title: "AI", tabBarIcon: icon("sparkles-outline") }} />
     </Tabs>
-  )
+  );
 }

@@ -920,3 +920,114 @@ def delete_my_account(db: Session = Depends(get_db), me: User = Depends(get_curr
     db.delete(me)
     db.commit()
     return {"ok": True}
+
+
+class AiAdviseIn(BaseModel):
+    question: str = ""
+    context: dict = {}
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class AiAdviseOut(BaseModel):
+    answer: str
+    source: str = "prelix"
+
+
+def _money(value: object) -> str:
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        number = 0.0
+    sign = "-" if number < 0 else ""
+    return f"{sign}${abs(number):,.2f}"
+
+
+def _advise(question: str, context: dict) -> str:
+    q = (question or "").lower()
+    gross = _money(context.get("gross"))
+    deductible = _money(context.get("deductible"))
+    total_tax = _money(context.get("totalTax"))
+    se_tax = _money(context.get("seTax"))
+    se_base = _money(context.get("seBase"))
+    income_tax = _money(context.get("incomeTax"))
+    take_home = _money(context.get("takeHome"))
+    left = _money(context.get("leftAfterBills"))
+    unpaid = _money(context.get("unpaid"))
+    savings = _money(context.get("taxSavings"))
+    miles = context.get("miles") or 0
+    mileage_deduction = _money(context.get("mileageDeduction"))
+    actual_vehicle = _money(context.get("actualVehicle"))
+    method = context.get("vehicleMethod") or "mileage"
+    quarter = context.get("quarterLabel") or "the next IRS estimate date"
+    installment = _money(context.get("installment"))
+    remaining = _money(context.get("taxRemaining"))
+    paid = _money(context.get("taxPaid"))
+    tools = _money(context.get("tools"))
+    meals_cash = _money(context.get("mealsCash"))
+    meals_deduction = _money(context.get("mealsDeduction"))
+    filing = context.get("filingStatus") or "your filing status"
+    disclaimer = "Informational guidance only—consult a CPA for filing."
+    header = (
+        f"Using the numbers on your phone. Filing as {filing}. "
+        f"Gross earned {gross}. Deductible expenses {deductible}. "
+        f"Estimated federal tax {total_tax}. Unpaid invoices {unpaid}."
+    )
+    if "set aside" in q or ("how much" in q and "tax" in q):
+        body = (
+            f"Set aside {total_tax} for federal taxes on what you have earned so far. "
+            f"Self-employment tax is {se_tax}, which is 15.3% of {se_base} (92.35% of net profit). "
+            f"Estimated federal income tax is {income_tax}. "
+            f"True take-home after deductible expenses and this tax is {take_home}. "
+            f"Left after household bills: {left}. State tax is not included."
+        )
+    elif "missing" in q or "write-off" in q or "write off" in q:
+        body = (
+            f"Logged deductions are already cutting about {savings} versus the same gross with nothing written off. "
+            f"Look for a business share of phone and internet, liability insurance, a regular home office, "
+            f"tools and PPE, and helpers you pay with a 1099-NEC if they cross $600. "
+            f"The truck method in use is {method}: mileage deduction {mileage_deduction} on {miles} miles, "
+            f"versus {actual_vehicle} in fuel and truck receipts. Do not deduct both."
+        )
+    elif "mileage" in q or "truck" in q or "vehicle" in q:
+        body = (
+            f"Mileage deduction {mileage_deduction} on {miles} miles. Fuel and truck receipts {actual_vehicle}. "
+            f"Prelix is using the {method} method because it produces the larger deduction. "
+            "The 2026 IRS business rate is 72.5 cents through June 30 and 76 cents from July 1. "
+            "The standard mileage rate already includes gas, insurance, repairs, and depreciation."
+        )
+    elif "tool" in q or "gear" in q:
+        body = (
+            f"Tools and work gear logged: {tools}. Ordinary tools and PPE used on jobs are deductible. "
+            "Everyday clothing is not. Larger equipment may be expensed under Section 179 or depreciated. A CPA picks that method."
+        )
+    elif "quarter" in q or "estimated" in q:
+        body = (
+            f"Next estimate date: {quarter}. An even quarterly slice is {installment}. "
+            f"You have logged {paid}. About {remaining} of the annual estimate is still uncovered. "
+            "Due dates are April 15, June 15, September 15, and January 15."
+        )
+    elif "meal" in q:
+        body = (
+            f"Meals logged: {meals_cash} spent, {meals_deduction} deductible. Business meals are generally 50%. "
+            "Keep the receipt and the job or the person you met."
+        )
+    elif "price" in q or "bid" in q or "quote" in q:
+        body = (
+            f"Gross earned {gross}, deductible costs {deductible}, federal tax {total_tax}. "
+            f"Price labor so the tax set-aside and the truck are inside the rate, then add materials and the trip. "
+            f"Open invoices still due: {unpaid}."
+        )
+    else:
+        body = (
+            f"True take-home is {take_home}. Left after household bills: {left}. "
+            f"Tax to set aside: {total_tax} ({se_tax} self-employment + {income_tax} income tax). "
+            f"Next quarterly date {quarter} for about {installment}. Tax savings found: {savings}."
+        )
+    return f"{header}\n\n{body}\n\n{disclaimer}"
+
+
+@app.post("/ai/advise", response_model=AiAdviseOut)
+def ai_advise(data: AiAdviseIn):
+    """On-device numbers in, guidance out. No account required so review still works."""
+    return AiAdviseOut(answer=_advise(data.question, data.context or {}))
