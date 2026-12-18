@@ -1,307 +1,285 @@
-// mobile/app/(tabs)/index.tsx
+import { Ionicons } from "@expo/vector-icons";
+import { router } from "expo-router";
+import React, { useEffect, useState } from "react";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
-import React, { useCallback, useMemo, useState } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  FlatList,
-  Pressable,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from "react-native";
-import { router, useFocusEffect } from "expo-router";
+import { Button, Card, Header, MoneyText, Pill, Row, Screen, tap } from "../../components/primitives";
+import { formatWeekday, formatWhen, money } from "../../lib/format";
+import { JOB_STATUS_LABEL, jobPay, type Job } from "../../lib/models";
+import { usePrelix } from "../../lib/store";
+import { driveMinutes } from "../../lib/tax";
+import { theme } from "../../lib/theme";
+import { estimateDrive, openAppleMaps } from "../../lib/travel";
 
-import Screen, { COLORS, RADIUS, SHADOW, SPACING } from "../../components/Screen";
-import {
-  deleteJob,
-  getExpenses,
-  getInvoices,
-  getJobs,
-  getMileage,
-  type Job,
-} from "../../lib/api";
-
-type JobTotals = { invoiced: number; expenses: number; miles: number };
-
-function money(n: unknown): string {
-  const v = Number(n ?? 0);
-  if (!Number.isFinite(v)) return "$0.00";
-  return `$${v.toFixed(2)}`;
+function pickNextJob(jobs: Job[], now: Date): Job | null {
+  const active = jobs.filter((job) => job.status === "scheduled" || job.status === "in_progress");
+  const byTime = (a: Job, b: Job) => new Date(a.scheduledAt).getTime() - new Date(b.scheduledAt).getTime();
+  const inProgress = active.filter((job) => job.status === "in_progress").sort(byTime);
+  if (inProgress[0]) return inProgress[0];
+  const upcoming = active.filter((job) => new Date(job.scheduledAt).getTime() >= now.getTime()).sort(byTime);
+  return upcoming[0] || active.sort(byTime)[0] || null;
 }
 
-function safeText(v: unknown): string {
-  return typeof v === "string" && v.trim().length ? v : "";
-}
+export default function HomeScreen() {
+  const { ready, books, snapshot, cloud, syncMessage, setJobMiles, completeAndInvoice, saveMileage, clearSample, updateProfile } = usePrelix();
+  const now = new Date(snapshot.generatedAt);
+  const next = pickNextJob(books.jobs, now);
+  const [driveNote, setDriveNote] = useState("");
+  const [driveMiles, setDriveMiles] = useState<number | null>(null);
+  const [driveMins, setDriveMins] = useState<number | null>(null);
 
-function sumByJobId<T extends Record<string, any>>(
-  rows: T[] | undefined,
-  jobIdKey: keyof T,
-  valueKey: keyof T,
-): Record<number, number> {
-  const out: Record<number, number> = {};
-  for (const r of rows ?? []) {
-    const jobId = Number(r[jobIdKey]);
-    if (!Number.isFinite(jobId) || jobId <= 0) continue;
-    const val = Number(r[valueKey] ?? 0) || 0;
-    out[jobId] = (out[jobId] ?? 0) + val;
-  }
-  return out;
-}
-
-export default function JobsTab() {
-  const [jobs, setJobs] = useState<Job[]>([]);
-  const [totalsByJob, setTotalsByJob] = useState<Record<number, JobTotals>>({});
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState("");
-
-  const load = useCallback(async () => {
-    setError("");
-    setLoading(true);
-
-    try {
-      const jobsData = await getJobs();
-      const jobsList = Array.isArray(jobsData) ? jobsData : [];
-      setJobs(jobsList);
-
-      const [invoices, expenses, mileage] = await Promise.all([
-        getInvoices(),
-        getExpenses(),
-        getMileage(),
-      ]);
-
-      const invoicedMap = sumByJobId(invoices as any, "job_id", "amount");
-      const expensesMap = sumByJobId(expenses as any, "job_id", "amount");
-      const milesMap = sumByJobId(mileage as any, "job_id", "miles");
-
-      const map: Record<number, JobTotals> = {};
-      const ids = new Set<number>([
-        ...Object.keys(invoicedMap).map(Number),
-        ...Object.keys(expensesMap).map(Number),
-        ...Object.keys(milesMap).map(Number),
-      ]);
-
-      for (const id of ids) {
-        map[id] = {
-          invoiced: invoicedMap[id] ?? 0,
-          expenses: expensesMap[id] ?? 0,
-          miles: milesMap[id] ?? 0,
-        };
+  useEffect(() => {
+    let cancelled = false;
+    if (!next?.siteAddress) return;
+    setDriveNote("");
+    setDriveMiles(null);
+    estimateDrive(next.siteAddress).then((result) => {
+      if (cancelled) return;
+      if ("error" in result) {
+        setDriveNote(result.error);
+        return;
       }
+      setDriveMiles(result.miles);
+      setDriveMins(result.minutes);
+      setDriveNote("Estimated from your location. Roads add about 25% to the straight-line distance.");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [next?.id, next?.siteAddress]);
 
-      setTotalsByJob(map);
-    } catch (e: any) {
-      console.log("JobsTab load error:", e);
-      setJobs([]);
-      setTotalsByJob({});
-      setError(String(e?.message ?? e));
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+  if (!ready) return <Screen><Text style={styles.quiet}>Opening Prelix…</Text></Screen>;
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await load();
-  }, [load]);
-
-  const renderItem = useCallback(
-    ({ item }: { item: Job }) => {
-      const title = safeText((item as any)?.title) || "Untitled job";
-      const status = safeText((item as any)?.status) || "open";
-
-      const t = totalsByJob[(item as any).id] ?? { invoiced: 0, expenses: 0, miles: 0 };
-      const profit = t.invoiced - t.expenses;
-
-      return (
-        <Pressable
-          onPress={() =>
-            router.push({ pathname: "/job/[id]", params: { id: String((item as any).id) } } as any)
-          }
-          style={styles.card}
-        >
-          <View style={styles.rowBetween}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.title}>{title}</Text>
-              <Text style={styles.sub}>{status}</Text>
-
-              <View style={styles.pillsRow}>
-                <View style={styles.pill}>
-                  <Text style={styles.pillLabel}>Invoiced</Text>
-                  <Text style={styles.pillValue}>{money(t.invoiced)}</Text>
-                </View>
-
-                <View style={styles.pill}>
-                  <Text style={styles.pillLabel}>Expenses</Text>
-                  <Text style={styles.pillValue}>{money(t.expenses)}</Text>
-                </View>
-
-                <View style={styles.pill}>
-                  <Text style={styles.pillLabel}>Profit</Text>
-                  <Text style={styles.pillValue}>{money(profit)}</Text>
-                </View>
-              </View>
-            </View>
-
-            <TouchableOpacity
-              style={styles.deleteBtn}
-              onPress={() => {
-                Alert.alert("Delete job?", "This will remove the job.", [
-                  { text: "Cancel", style: "cancel" },
-                  {
-                    text: "Delete",
-                    style: "destructive",
-                    onPress: async () => {
-                      try {
-                        await deleteJob((item as any).id);
-                        await load();
-                      } catch (e: any) {
-                        Alert.alert("Delete failed", String(e?.message ?? e));
-                      }
-                    },
-                  },
-                ]);
-              }}
-            >
-              <Text style={styles.deleteText}>Delete</Text>
-            </TouchableOpacity>
-          </View>
-        </Pressable>
-      );
-    },
-    [load, totalsByJob],
-  );
-
-  const keyExtractor = useCallback((item: Job) => String((item as any).id), []);
-
-  const empty = useMemo(() => {
-    if (loading) return null;
-    return (
-      <View style={styles.emptyWrap}>
-        <Text style={styles.emptyTitle}>No jobs yet</Text>
-        <Text style={styles.emptySub}>Tap + to create your first job.</Text>
-      </View>
-    );
-  }, [loading]);
+  const hero = books.profile.householdBillsMonthly > 0 ? snapshot.leftAfterBills : snapshot.trueTakeHome;
+  const heroLabel = books.profile.householdBillsMonthly > 0 ? "What's left after taxes & bills" : "True take-home";
+  const shownMiles = driveMiles ?? next?.miles ?? 0;
+  const shownMinutes = driveMins ?? driveMinutes(next?.miles || 0);
 
   return (
     <Screen>
-      <View style={styles.headerRow}>
-        <View>
-          <Text style={styles.h1}>Jobs</Text>
-          <Text style={styles.h2}>Your Jobs</Text>
-        </View>
+      <Header
+        kicker="Prelix AI for Contractors"
+        title={formatWeekday(now)}
+        subtitle={cloud === "offline" ? "On this iPhone · cloud unreachable" : cloud === "online" ? "On this iPhone · cloud reachable" : "Checking cloud…"}
+        right={
+          <Pressable
+            onPress={() => {
+              tap();
+              router.push("/settings");
+            }}
+            style={styles.iconBtn}
+            hitSlop={10}
+          >
+            <Ionicons name="settings-outline" size={22} color={theme.text} />
+          </Pressable>
+        }
+      />
 
-        <TouchableOpacity
-          style={styles.addBtn}
-          onPress={() => router.push("/job/new" as any)}
-        >
-          <Text style={styles.addBtnText}>+</Text>
-        </TouchableOpacity>
-      </View>
-
-      {error ? (
-        <View style={styles.errorBox}>
-          <Text style={styles.errorText}>{error}</Text>
-        </View>
+      {books.profile.showSampleBanner ? (
+        <Card>
+          <Text style={styles.bannerTitle}>Sample week is on this phone</Text>
+          <Text style={styles.quiet}>
+            A full 1099 year is loaded so every screen works during review, even if the server is cold. Clear it when you log your own jobs.
+          </Text>
+          <View style={styles.inline}>
+            <Button label="Clear sample" tone="ghost" compact onPress={clearSample} />
+            <Button label="Keep it" tone="ghost" compact onPress={() => updateProfile({ showSampleBanner: false })} />
+          </View>
+        </Card>
       ) : null}
 
-      {loading ? (
-        <View style={styles.loadingWrap}>
-          <ActivityIndicator />
-          <Text style={styles.loadingText}>Loading jobs…</Text>
-        </View>
+      <Card tone="hero">
+        <Text style={styles.kicker}>{heroLabel}</Text>
+        <MoneyText value={hero} size="xl" tone={hero >= 0 ? "good" : "bad"} />
+        <Text style={styles.quiet}>Year to date · {books.profile.filingStatus === "married_joint" ? "family filing" : "your filing"} · readable in one glance</Text>
+        <View style={styles.divider} />
+        <Row label="Gross earned" value={money(snapshot.gross.ytd)} />
+        <Row label="Deductible expenses" value={`− ${money(snapshot.deductibleYtd)}`} hint={snapshot.vehicleMethod === "mileage" ? "Includes IRS mileage. Meals at 50%." : "Actual truck costs beat mileage. Meals at 50%."} />
+        <Row label="1099 tax set-aside" value={`− ${money(snapshot.totalTax)}`} hint="Self-employment tax plus estimated federal income tax" />
+        <Row label="True take-home" value={money(snapshot.trueTakeHome)} strong />
+        {books.profile.householdBillsMonthly > 0 ? (
+          <>
+            <Row label="Household bills so far" value={`− ${money(snapshot.householdYtd)}`} hint={`${money(books.profile.householdBillsMonthly)} / month target`} />
+            <Row label="Left for the family" value={money(snapshot.leftAfterBills)} strong />
+          </>
+        ) : (
+          <Text style={styles.quiet}>Add a monthly household-bills target in Settings to see what's left after the family is covered.</Text>
+        )}
+      </Card>
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip}>
+        <Stat label="Today" value={snapshot.gross.today} />
+        <Stat label="This week" value={snapshot.gross.week} />
+        <Stat label="This month" value={snapshot.gross.month} />
+        <Stat label="Year to date" value={snapshot.gross.ytd} />
+        <Stat label="What's due" value={snapshot.unpaidTotal} hint={snapshot.overdueTotal > 0 ? `${money(snapshot.overdueTotal)} overdue` : "Unpaid invoices"} tone="warn" />
+        <Stat label="Next tax" value={snapshot.quarter.installment} hint={snapshot.quarter.label} tone="warn" />
+        <Stat label="Tax savings" value={snapshot.taxSavings} hint="From write-offs & mileage" tone="good" />
+      </ScrollView>
+
+      {next ? (
+        <Card>
+          <View style={styles.spaceBetween}>
+            <Text style={styles.kicker}>{next.status === "in_progress" ? "On the job" : "Next job"}</Text>
+            <Pill label={JOB_STATUS_LABEL[next.status]} tone={next.status === "in_progress" ? "warn" : "info"} />
+          </View>
+          <Text style={styles.jobTitle}>{next.title}</Text>
+          <Text style={styles.client}>{next.clientName}</Text>
+          <Text style={styles.payLine}>{money(jobPay(next))} · {formatWhen(next.scheduledAt)}</Text>
+          <Text style={styles.quiet}>{next.siteAddress || "No address yet"}</Text>
+          <View style={styles.travelRow}>
+            <TravelStat label="Miles" value={shownMiles ? shownMiles.toFixed(1) : "—"} />
+            <TravelStat label="Drive" value={shownMinutes ? `${shownMinutes} min` : "—"} />
+            <TravelStat label="IRS miles" value={next.miles ? `${next.miles} saved` : "Not logged"} />
+          </View>
+          {driveNote ? <Text style={styles.quiet}>{driveNote}</Text> : null}
+          <View style={styles.inline}>
+            <Button
+              label="Apple Maps"
+              icon="navigate"
+              compact
+              onPress={() => next.siteAddress && openAppleMaps(next.siteAddress)}
+              disabled={!next.siteAddress}
+            />
+            <Button
+              label="Log mileage"
+              tone="ghost"
+              compact
+              onPress={() => {
+                const miles = driveMiles && driveMiles > 0 ? driveMiles : next.miles;
+                if (miles <= 0) {
+                  router.push({ pathname: "/mileage/new", params: { jobId: next.id } });
+                  return;
+                }
+                if (books.mileage.some((log) => log.jobId === next.id)) {
+                  Alert.alert("Already logged", "This job already has a mileage entry.");
+                  return;
+                }
+                setJobMiles(next.id, miles);
+                saveMileage({ miles, purpose: next.title, date: new Date().toISOString(), jobId: next.id });
+              }}
+            />
+          </View>
+          <Button
+            label="Mark complete & create invoice"
+            tone="ink"
+            onPress={() => {
+              const invoiceId = completeAndInvoice(next.id);
+              if (invoiceId) router.push({ pathname: "/invoice/[id]", params: { id: invoiceId } });
+            }}
+          />
+        </Card>
       ) : (
-        <FlatList
-          data={jobs}
-          keyExtractor={keyExtractor}
-          renderItem={renderItem}
-          contentContainerStyle={styles.listContent}
-          ListEmptyComponent={empty}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
-        />
+        <Card>
+          <Text style={styles.jobTitle}>No job on the books</Text>
+          <Text style={styles.quiet}>Schedule the next site and Prelix will keep the drive, the pay, and the invoice one tap away.</Text>
+          <Button label="Log a job" onPress={() => router.push("/job/new")} />
+        </Card>
       )}
+
+      <Text style={styles.section}>Quick actions</Text>
+      <View style={styles.grid}>
+        <Action icon="briefcase" label="Log job / pay" onPress={() => router.push("/job/new")} />
+        <Action icon="receipt" label="Add expense" onPress={() => router.push("/expense/new")} />
+        <Action icon="speedometer" label="Log mileage" onPress={() => router.push("/mileage/new")} />
+        <Action icon="document-text" label="New invoice" onPress={() => router.push("/invoice/new")} />
+        <Action icon="sparkles" label="Ask Tax AI" wide onPress={() => router.push("/(tabs)/advisor")} />
+      </View>
+
+      <Card onPress={() => router.push("/paywall")}>
+        <Text style={styles.kicker}>Prelix Pro · optional</Text>
+        <Text style={styles.jobTitle}>7-day free trial, then $14.99/month or $99.99/year</Text>
+        <Text style={styles.quiet}>Tracking stays open without a subscription. Review the full auto-renew terms before you subscribe.</Text>
+      </Card>
+      <Text style={styles.fine}>{syncMessage}</Text>
     </Screen>
   );
 }
 
-const styles = StyleSheet.create({
-  headerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: SPACING.lg,
-  },
-  h1: { fontSize: 42, fontWeight: "800", color: COLORS.text },
-  h2: { fontSize: 18, fontWeight: "600", color: COLORS.muted, marginTop: 6 },
+function Stat({ label, value, hint, tone = "default" }: { label: string; value: number; hint?: string; tone?: "default" | "good" | "warn" }) {
+  return (
+    <View style={styles.stat}>
+      <Text style={styles.statLabel}>{label}</Text>
+      <Text style={[styles.statValue, tone === "good" && { color: theme.emerald }, tone === "warn" && { color: theme.amber }]}>{money(value)}</Text>
+      {hint ? <Text style={styles.statHint}>{hint}</Text> : null}
+    </View>
+  );
+}
 
-  addBtn: {
-    width: 54,
-    height: 54,
-    borderRadius: 16,
+function TravelStat({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.travelStat}>
+      <Text style={styles.statLabel}>{label}</Text>
+      <Text style={styles.travelValue}>{value}</Text>
+    </View>
+  );
+}
+
+function Action({ icon, label, onPress, wide }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void; wide?: boolean }) {
+  return (
+    <Pressable
+      onPress={() => {
+        tap();
+        onPress();
+      }}
+      style={[styles.action, wide && styles.actionWide]}
+    >
+      <Ionicons name={icon} size={20} color={theme.emerald} />
+      <Text style={styles.actionLabel}>{label}</Text>
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  kicker: { color: theme.emerald, fontSize: 12, fontWeight: "800", letterSpacing: 1.1, textTransform: "uppercase" },
+  quiet: { color: theme.secondary, fontSize: 14, lineHeight: 20 },
+  fine: { color: theme.muted, fontSize: 12, lineHeight: 18 },
+  bannerTitle: { color: theme.text, fontSize: 16, fontWeight: "800" },
+  divider: { height: 1, backgroundColor: theme.line, marginVertical: 4 },
+  strip: { gap: 10, paddingRight: 8 },
+  stat: {
+    width: 148,
+    backgroundColor: theme.card,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: theme.line,
+    padding: 14,
+    gap: 4,
+  },
+  statLabel: { color: theme.muted, fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.6 },
+  statValue: { color: theme.text, fontSize: 20, fontWeight: "800", fontVariant: ["tabular-nums"] },
+  statHint: { color: theme.secondary, fontSize: 12 },
+  spaceBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  jobTitle: { color: theme.text, fontSize: 22, fontWeight: "800", letterSpacing: -0.4 },
+  client: { color: theme.secondary, fontSize: 16, fontWeight: "700" },
+  payLine: { color: theme.amber, fontSize: 16, fontWeight: "800" },
+  travelRow: { flexDirection: "row", gap: 8 },
+  travelStat: { flex: 1, backgroundColor: theme.bgElevated, borderRadius: 14, padding: 10 },
+  travelValue: { color: theme.text, fontWeight: "800", marginTop: 2 },
+  inline: { flexDirection: "row", gap: 8 },
+  section: { color: theme.text, fontSize: 18, fontWeight: "800", marginTop: 4 },
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  action: {
+    flexGrow: 1,
+    flexBasis: "46%",
+    minHeight: 74,
+    backgroundColor: theme.card,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: theme.line,
+    padding: 14,
+    justifyContent: "space-between",
+  },
+  actionWide: { flexBasis: "100%" },
+  actionLabel: { color: theme.text, fontWeight: "800", fontSize: 15 },
+  iconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: COLORS.card,
-    ...SHADOW.card,
+    backgroundColor: theme.card,
+    borderWidth: 1,
+    borderColor: theme.line,
   },
-  addBtnText: { fontSize: 30, fontWeight: "800", color: COLORS.primary, marginTop: -2 },
-
-  listContent: { paddingBottom: 60 },
-  card: {
-    backgroundColor: COLORS.card,
-    borderRadius: RADIUS.lg,
-    padding: SPACING.lg,
-    marginBottom: SPACING.lg,
-    ...SHADOW.card,
-  },
-  rowBetween: { flexDirection: "row", justifyContent: "space-between", gap: 14 },
-
-  title: { fontSize: 26, fontWeight: "800", color: COLORS.text },
-  sub: { fontSize: 16, fontWeight: "600", color: COLORS.muted, marginTop: 6 },
-
-  pillsRow: { flexDirection: "column", gap: 10, marginTop: 14, maxWidth: 240 },
-  pill: {
-    borderRadius: 999,
-    backgroundColor: "rgba(255,255,255,0.06)",
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    flexDirection: "row",
-    justifyContent: "space-between",
-  },
-  pillLabel: { color: COLORS.muted, fontWeight: "700" },
-  pillValue: { color: COLORS.text, fontWeight: "900" },
-
-  deleteBtn: {
-    alignSelf: "center",
-    backgroundColor: COLORS.danger,
-    borderRadius: 14,
-    paddingVertical: 12,
-    paddingHorizontal: 18,
-  },
-  deleteText: { color: "#fff", fontWeight: "900", fontSize: 16 },
-
-  loadingWrap: { marginTop: 30, alignItems: "center", gap: 10 },
-  loadingText: { color: COLORS.muted, fontWeight: "600" },
-
-  errorBox: {
-    backgroundColor: "rgba(239,68,68,0.12)",
-    borderRadius: 14,
-    padding: 12,
-    marginBottom: 14,
-  },
-  errorText: { color: COLORS.text, fontWeight: "700" },
-
-  emptyWrap: { marginTop: 40, alignItems: "center", gap: 8 },
-  emptyTitle: { color: COLORS.text, fontWeight: "900", fontSize: 20 },
-  emptySub: { color: COLORS.muted, fontWeight: "600" },
 });

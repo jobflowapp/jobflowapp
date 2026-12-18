@@ -4,7 +4,10 @@
     "strict": true,
     "jsx": "react-native",
     "types": ["expo-router/types"],
-    "noEmit": true
+    "noEmit": true,
+    "paths": {
+      "@/*": ["./*"]
+    }
   },
   "include": ["**/*.ts", "**/*.tsx", ".expo/types/**/*.ts", "expo-env.d.ts", "../.venv/Lib/token.ts"]
 }
