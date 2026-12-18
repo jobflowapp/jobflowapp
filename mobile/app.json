@@ -8,7 +8,7 @@
     "icon": "./assets/images/icon.png",
     "userInterfaceStyle": "dark",
     "ios": {
-      "bundleIdentifier": "com.jobflow.app",
+      "bundleIdentifier": "com.cunningham.jobflow",
       "buildNumber": "22",
       "supportsTablet": true,
       "infoPlist": {
